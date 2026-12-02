@@ -9,7 +9,18 @@ class OCRWatcher {
 
     init(watchPath: String) {
         self.watchPath = watchPath
-        try? FileManager.default.createDirectory(atPath: watchPath, withIntermediateDirectories: true)
+    }
+
+    // Create the watched folder if it is missing. macOS's nightly /tmp cleaner
+    // (/usr/libexec/tmp_cleaner) deletes empty folders untouched for 3+ days.
+    func ensureWatchDirectoryExists() {
+        guard !FileManager.default.fileExists(atPath: watchPath) else { return }
+        do {
+            try FileManager.default.createDirectory(atPath: watchPath, withIntermediateDirectories: true)
+            print("[\(Date())] Created missing directory: \(watchPath)")
+        } catch {
+            print("[\(Date())] ERROR: Failed to create \(watchPath): \(error)")
+        }
     }
 
     func startWatching() {
@@ -18,6 +29,8 @@ class OCRWatcher {
 
         print("[\(Date())] OCR Watcher starting...")
         print("[\(Date())] Watching directory: \(watchPath)")
+
+        ensureWatchDirectoryExists()
 
         // Process any files already present at launch
         checkDirectory()
@@ -30,8 +43,14 @@ class OCRWatcher {
             copyDescription: nil
         )
 
-        let callback: FSEventStreamCallback = { _, clientCallBackInfo, _, _, _, _ in
+        let callback: FSEventStreamCallback = { _, clientCallBackInfo, numEvents, _, eventFlags, _ in
             let watcher = Unmanaged<OCRWatcher>.fromOpaque(clientCallBackInfo!).takeUnretainedValue()
+            // RootChanged fires when the watched folder itself is deleted (needs WatchRoot)
+            let rootChangedFlag = FSEventStreamEventFlags(kFSEventStreamEventFlagRootChanged)
+            let flags = UnsafeBufferPointer(start: eventFlags, count: numEvents)
+            if flags.contains(where: { $0 & rootChangedFlag != 0 }) {
+                watcher.ensureWatchDirectoryExists()
+            }
             watcher.checkDirectory()
         }
 
@@ -44,7 +63,7 @@ class OCRWatcher {
             pathsToWatch,
             FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
             0.1,
-            FSEventStreamCreateFlags(kFSEventStreamCreateFlagFileEvents)
+            FSEventStreamCreateFlags(kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagWatchRoot)
         )
 
         guard let stream = eventStream else {
